@@ -5163,6 +5163,8 @@ const MODULES = [
   { id: 'compras',  label: 'Órdenes de compra', icon: 'ti-shopping-cart', color: '#E6F1FB', iconColor: '#185FA5' },
   { id: 'ventas',   label: 'Ventas',            icon: 'ti-chart-line',    color: '#FAEEDA', iconColor: '#854F0B' },
   { id: 'produccion', label: 'Producción',      icon: 'ti-chef-hat',      color: '#EDE9FB', iconColor: '#6D28D9' },
+  // Listas de precios (Script 4, Rev:0100) — permiso propio 'precios'.
+  { id: 'precios',  label: 'Listas de precios', icon: 'ti-tags',          color: '#E3F4E1', iconColor: '#2F7D32' },
   // { id: 'reportes', label: 'Reportes', icon: 'ti-report', color: '#FBEAF0', iconColor: '#993556' },
   { id: 'usuarios', label: 'Usuarios',          icon: 'ti-users',         color: '#FBEAF0', iconColor: '#993556', adminOnly: true },
   { id: 'ajustes',  label: 'Ajustes',           icon: 'ti-settings',      color: '#FFF1D6', iconColor: '#8A5A00', adminOnly: true },
@@ -6336,6 +6338,8 @@ function showApp() {
       abrirFullscreenBackup(perm);
     } else if(moduloPendiente === 'ventas'){
       abrirFullscreenVentas(perm);
+    } else if(moduloPendiente === 'precios'){
+      abrirFullscreenPrecios(perm);
     }
     return;
   }
@@ -6352,7 +6356,7 @@ function renderWelcome() {
   document.getElementById('topbarTitle').textContent = 'Inicio';
   const permPill = document.getElementById('topbarPerm');
   permPill.className = '';
-  permPill.innerHTML = '<span style="font-size:10px;color:var(--text2);letter-spacing:.5px;opacity:.7">Rev:0099</span>';
+  permPill.innerHTML = '<span style="font-size:10px;color:var(--text2);letter-spacing:.5px;opacity:.7">Rev:0100</span>';
 
   const hora = new Date().getHours();
   const saludo = hora < 12 ? 'Buenos días' : hora < 19 ? 'Buenas tardes' : 'Buenas noches';
@@ -6560,6 +6564,13 @@ function renderMain() {
   // forzada que Producción y Backup.
   if (activeModule === 'ventas') {
     forzarRecargaYAbrir('ventas');
+    return;
+  }
+
+  // Módulo LISTAS DE PRECIOS — script independiente (Script 4, Rev:0100).
+  // Mismo mecanismo de recarga forzada que el resto.
+  if (activeModule === 'precios') {
+    forzarRecargaYAbrir('precios');
     return;
   }
 
@@ -7013,6 +7024,7 @@ function closeFullscreen() {
   // Guard con typeof por si este archivo se ejecuta sin el Script 2 cargado.
   if (typeof isReadonlyProd !== 'undefined') isReadonlyProd = false;
   if (typeof isReadonlyVentas !== 'undefined') isReadonlyVentas = false;
+  if (typeof isReadonlyPrecios !== 'undefined') isReadonlyPrecios = false;
 }
 
 // ── PANTALLA COMPLETA DEL NAVEGADOR (equivalente a F11) ──
@@ -12358,6 +12370,748 @@ function abrirFullscreenVentas(perm){
     ventasToggleCerrar();
     ventasCargarTodo();
   } catch(e){ console.warn('Ventas init:', e); }
+}
+
+</script>
+
+<script>
+/* ════════════════════════════════════════════
+   SCRIPT 4 — MÓDULO LISTAS DE PRECIOS (Rev:0100)
+   Lista maestra + sublistas por coeficiente + productos habilitados por
+   cliente + grupos de envío (= listas de distribución de Thunderbird).
+   Tablas Supabase: precios_productos, precios_producto_prod,
+   precios_maestra, precios_sublistas, precios_coeficientes,
+   precios_cliente_sublista, precios_habilitaciones (permiso 'precios').
+   Clientes: tabla `clientes` de Ventas (solo lectura desde acá).
+   Historial: nada se borra; los cambios cierran la fila vigente
+   (vigente_hasta / hasta) y abren una nueva desde la fecha del cambio.
+   Regla de redondeo BBF: precio entero; fracción > 0,30 sube, <= 0,30
+   baja — misma regla que fn_precio_redondeado() en Supabase.
+════════════════════════════════════════════ */
+const preciosModuloHTML = `<div class="stock-module" id="precios-module-wrap">
+  <div class="container">
+  <div class="tabs">
+    <button class="tab active" onclick="lpSwitchTab('maestra')">💲 Lista maestra</button>
+    <button class="tab" onclick="lpSwitchTab('sublistas')">📑 Sublistas</button>
+    <button class="tab" onclick="lpSwitchTab('clientes')">🏢 Clientes</button>
+    <button class="tab" onclick="lpSwitchTab('grupos')">📨 Grupos de envío</button>
+  </div>
+
+  <div id="lp-alerts-banner" class="alerts-banner"></div>
+
+  <!-- LISTA MAESTRA -->
+  <div id="panellp-maestra" class="panel active">
+    <div class="card" id="lp-aumento-card">
+      <div class="card-title">Aplicar aumento a la lista maestra</div>
+      <div class="form-grid">
+        <div><label>Aumento % <span class="req">*</span></label><input type="number" id="lp-aum-pct" step="0.01" placeholder="Ej: 8"></div>
+        <div><label>Vigente desde <span class="req">*</span></label><input type="date" id="lp-aum-fecha"></div>
+      </div>
+      <p class="hint">Se aplica el mismo % a todos los productos activos de la maestra, con la regla de redondeo (fracción mayor a 0,30 sube). Las sublistas acompañan solas por su coeficiente. Si la fecha es futura, los precios actuales siguen vigentes hasta ese día.</p>
+      <div style="margin-top:14px"><button class="btn btn-primary" id="lp-btn-aumento" onclick="lpAplicarAumento()">Aplicar aumento</button></div>
+    </div>
+    <div class="section-header">
+      <div class="section-title">Productos y precio maestro</div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <label style="margin:0">Cambios individuales vigentes desde</label>
+        <input type="date" id="lp-maestra-fecha" style="width:auto">
+      </div>
+    </div>
+    <div style="overflow-x:auto"><table class="stock-table listado-table" id="lp-maestra-tabla"></table></div>
+  </div>
+
+  <!-- SUBLISTAS -->
+  <div id="panellp-sublistas" class="panel">
+    <div class="card">
+      <div class="form-grid">
+        <div><label>Sublista</label><select id="lp-sub-select" onchange="lpRenderSublista()"></select></div>
+        <div><label>Código</label><input type="text" id="lp-sub-codigo" maxlength="10"></div>
+        <div><label>Nombre</label><input type="text" id="lp-sub-nombre"></div>
+        <div><label class="vt-chk" style="margin-top:24px"><input type="checkbox" id="lp-sub-activo" checked style="width:auto"> Sublista activa</label></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-sm btn-secondary lp-edit-only" onclick="lpGuardarDatosSublista()">Guardar código / nombre</button>
+        <button class="btn btn-sm btn-secondary lp-edit-only" onclick="lpNuevaSublista()">＋ Nueva sublista</button>
+      </div>
+      <p class="hint" id="lp-sub-clientes" style="margin-top:12px"></p>
+    </div>
+    <div class="section-header">
+      <div class="section-title">Coeficientes</div>
+      <button class="btn btn-primary btn-sm lp-edit-only" id="lp-btn-guardar-coef" onclick="lpGuardarCoeficientes()">Guardar coeficientes</button>
+    </div>
+    <p class="hint" style="margin-bottom:10px">Coeficiente vacío = el producto no se ofrece en esta sublista. Podés cargar el coeficiente o directamente el precio que querés cobrar (el sistema calcula el coeficiente con 5 decimales).</p>
+    <div style="overflow-x:auto"><table class="stock-table listado-table" id="lp-coef-tabla"></table></div>
+  </div>
+
+  <!-- CLIENTES -->
+  <div id="panellp-clientes" class="panel">
+    <div class="card" id="lp-cli-edit-card" style="display:none">
+      <div class="card-title" id="lp-cli-edit-titulo">Cliente</div>
+      <div class="form-grid">
+        <div><label>Sublista</label><select id="lp-cli-sublista" onchange="lpRenderHabilitadosEdicion()"></select></div>
+        <div><label>Grupo de envío (lista de Thunderbird)</label><input type="text" id="lp-cli-grupo" list="lp-grupos-datalist" placeholder="Ej: Precios BY"></div>
+      </div>
+      <datalist id="lp-grupos-datalist"></datalist>
+      <label>Productos habilitados</label>
+      <div id="lp-cli-habilitados" class="item-list" style="margin-top:6px"></div>
+      <div style="margin-top:18px">
+        <button class="btn btn-primary lp-edit-only" onclick="lpGuardarCliente()">Guardar</button>
+        <button class="btn btn-secondary" onclick="lpCerrarEdicionCliente()">Cerrar</button>
+      </div>
+      <div id="lp-cli-historial" style="margin-top:18px"></div>
+    </div>
+    <div class="search-bar"><span class="search-icon">🔍</span><input type="text" id="lp-cli-search" placeholder="Buscar cliente..." oninput="lpRenderClientes()"></div>
+    <label class="vt-chk" style="margin-bottom:12px"><input type="checkbox" id="lp-cli-solo-asignados" onchange="lpRenderClientes()" style="width:auto"> Ver solo clientes con sublista asignada</label>
+    <div id="lp-cli-lista" class="item-list"></div>
+  </div>
+
+  <!-- GRUPOS DE ENVÍO -->
+  <div id="panellp-grupos" class="panel">
+    <p class="hint" style="margin-bottom:14px">Cada grupo corresponde a una lista de distribución de Thunderbird. Todos los clientes de un grupo tienen que tener la misma sublista y los mismos productos habilitados, porque reciben el mismo PDF.</p>
+    <div id="lp-grupos-lista" class="item-list"></div>
+  </div>
+
+  </div>
+</div>
+<div id="toast-precios" class="toast"></div>`;
+
+let LP_PRODUCTOS = [];      // precios_productos
+let LP_VINCULOS = [];       // precios_producto_prod
+let LP_PROD_PROD = [];      // productos_prod (id, nombre) para mostrar el vínculo
+let LP_MAESTRA = [];        // precios_maestra (toda la historia)
+let LP_SUBLISTAS = [];      // precios_sublistas
+let LP_COEF = [];           // precios_coeficientes (toda la historia)
+let LP_CLI_SUB = [];        // precios_cliente_sublista (toda la historia)
+let LP_HAB = [];            // precios_habilitaciones (toda la historia)
+let LP_CLIENTES = [];       // clientes (Ventas)
+let lpCliEditandoId = null;
+let isReadonlyPrecios = false;
+
+// ── HELPERS ───────────────────────────────────────────
+function lpHoy(){
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+function lpFf(iso){ if(!iso) return ''; const [y,m,d] = iso.split('-'); return d + '/' + m + '/' + y; }
+function lpEsc(s){
+  return (s==null?'':String(s)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function lpMoneda(n){ return n==null ? '—' : '$ ' + Number(n).toLocaleString('es-AR'); }
+function lpUsuario(){ return (typeof currentUser !== 'undefined' && currentUser) ? currentUser.username : null; }
+function lpToast(msg, tipo){
+  const el = document.getElementById('toast-precios');
+  if(!el) return;
+  el.textContent = msg;
+  el.className = 'toast ' + (tipo === 'error' ? 'error' : 'success') + ' show';
+  setTimeout(() => { el.className = 'toast'; }, 3200);
+}
+
+// Regla BBF, en enteros para que no haya errores de decimales:
+// precio (2 decimales) × coeficiente (5 decimales) → centavos → entero.
+function lpRedondear(precio, coef){
+  const p = Math.round(Number(precio) * 100);       // centavos
+  const c = Math.round(Number(coef) * 100000);      // coeficiente × 1e5
+  const centavos = Math.round((p * c) / 100000);
+  const entero = Math.floor(centavos / 100);
+  const frac = centavos - entero * 100;
+  return frac > 30 ? entero + 1 : entero;
+}
+function lpNombreProd(p){ return p ? (p.nombre + (p.variante ? ' – ' + p.variante : '')) : '—'; }
+function lpProd(id){ return LP_PRODUCTOS.find(p => p.id === id); }
+function lpSub(id){ return LP_SUBLISTAS.find(s => s.id === id); }
+function lpCliente(id){ return LP_CLIENTES.find(c => c.id === id); }
+function lpProductosActivos(){ return LP_PRODUCTOS.filter(p => p.activo).sort((a,b) => (a.orden||0) - (b.orden||0)); }
+
+// Precio maestro vigente a una fecha (última fila con vigente_desde <= fecha)
+function lpMaestraFila(prodId, fecha){
+  const f = fecha || lpHoy();
+  return LP_MAESTRA.filter(m => m.precio_producto_id === prodId && m.vigente_desde <= f)
+    .sort((a,b) => b.vigente_desde.localeCompare(a.vigente_desde))[0] || null;
+}
+function lpMaestraFutura(prodId){
+  const hoy = lpHoy();
+  return LP_MAESTRA.filter(m => m.precio_producto_id === prodId && m.vigente_desde > hoy)
+    .sort((a,b) => a.vigente_desde.localeCompare(b.vigente_desde))[0] || null;
+}
+// Coeficiente vigente (fila abierta) de una sublista para un producto
+function lpCoefAbierto(subId, prodId){
+  return LP_COEF.find(c => c.sublista_id === subId && c.precio_producto_id === prodId && !c.vigente_hasta) || null;
+}
+function lpPrecioSublista(subId, prodId, fecha){
+  const c = lpCoefAbierto(subId, prodId);
+  const m = lpMaestraFila(prodId, fecha);
+  if(!c || !m) return null;
+  return lpRedondear(m.precio, c.coeficiente);
+}
+function lpCliSubAbierta(cliId){ return LP_CLI_SUB.find(r => r.cliente_id === cliId && !r.hasta) || null; }
+function lpHabAbiertas(cliId){ return LP_HAB.filter(h => h.cliente_id === cliId && !h.hasta); }
+
+// ── TABS ──────────────────────────────────────────────
+function lpSwitchTab(tab){
+  const wrap = document.getElementById('precios-module-wrap');
+  if(!wrap) return;
+  const tabs = ['maestra','sublistas','clientes','grupos'];
+  wrap.querySelectorAll('.tabs .tab').forEach((t,i) => t.classList.toggle('active', tabs[i] === tab));
+  wrap.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  const panel = document.getElementById('panellp-' + tab);
+  if(panel) panel.classList.add('active');
+}
+
+// ── CARGA ─────────────────────────────────────────────
+async function lpCargarTodo(){
+  try{
+    [LP_PRODUCTOS, LP_VINCULOS, LP_PROD_PROD, LP_MAESTRA, LP_SUBLISTAS, LP_COEF, LP_CLI_SUB, LP_HAB, LP_CLIENTES] = await Promise.all([
+      sbSelect('precios_productos', ''),
+      sbSelect('precios_producto_prod', ''),
+      sbSelect('productos_prod', 'select=id,nombre'),
+      sbSelect('precios_maestra', ''),
+      sbSelect('precios_sublistas', ''),
+      sbSelect('precios_coeficientes', ''),
+      sbSelect('precios_cliente_sublista', ''),
+      sbSelect('precios_habilitaciones', ''),
+      sbSelect('clientes', 'select=id,nombre,estado,activo')
+    ]);
+    lpRenderTodo();
+  }catch(e){
+    console.error(e);
+    lpToast('No se pudo cargar la información — revisá la conexión', 'error');
+  }
+}
+function lpRenderTodo(){
+  lpRenderMaestra();
+  lpRenderSelectSublistas();
+  lpRenderSublista();
+  lpRenderClientes();
+  lpRenderGrupos();
+  lpRenderAlertas();
+  if(lpCliEditandoId) lpAbrirCliente(lpCliEditandoId);
+  lpAplicarReadonly();
+}
+function lpAplicarReadonly(){
+  const wrap = document.getElementById('precios-module-wrap');
+  if(!wrap) return;
+  wrap.querySelectorAll('.lp-edit-only').forEach(el => { el.style.display = isReadonlyPrecios ? 'none' : ''; });
+  const aum = document.getElementById('lp-aumento-card');
+  if(aum) aum.style.display = isReadonlyPrecios ? 'none' : '';
+}
+
+// ═══════════════════ LISTA MAESTRA ═══════════════════
+function lpRenderMaestra(){
+  const tabla = document.getElementById('lp-maestra-tabla');
+  if(!tabla) return;
+  const filas = lpProductosActivos().map(p => {
+    const m = lpMaestraFila(p.id);
+    const fut = lpMaestraFutura(p.id);
+    const vinc = LP_VINCULOS.filter(v => v.precio_producto_id === p.id)
+      .map(v => { const pp = LP_PROD_PROD.find(x => x.id === v.producto_prod_id); return pp ? pp.nombre : '?'; }).join(', ');
+    const editar = isReadonlyPrecios ? '' :
+      '<input type="number" step="1" id="lp-m-input-' + p.id + '" style="width:110px;padding:5px 8px" placeholder="Nuevo"> ' +
+      '<button class="btn btn-sm btn-secondary" onclick="lpGuardarPrecioMaestra(' + p.id + ')">Guardar</button>';
+    return '<tr>' +
+      '<td>' + lpEsc(p.codigo_facturacion || '—') + '</td>' +
+      '<td><strong>' + lpEsc(p.nombre) + '</strong><br><span style="color:var(--muted)">' + lpEsc(p.variante || '') + '</span></td>' +
+      '<td style="color:var(--muted)">' + lpEsc(vinc || '—') + '</td>' +
+      '<td style="white-space:nowrap;text-align:right"><strong>' + (m ? lpMoneda(m.precio) : '—') + '</strong></td>' +
+      '<td style="white-space:nowrap">' + (m ? lpFf(m.vigente_desde) : '') + '</td>' +
+      '<td style="white-space:nowrap">' + (fut ? '<span class="badge badge-warn">' + lpMoneda(fut.precio) + ' desde ' + lpFf(fut.vigente_desde) + '</span>' : '') + '</td>' +
+      '<td style="white-space:nowrap">' + editar + '</td>' +
+    '</tr>';
+  }).join('');
+  tabla.innerHTML = '<thead><tr><th>Cód. fact.</th><th>Producto</th><th>Producción</th><th style="text-align:right">Precio vigente</th><th>Desde</th><th>Próximo</th><th></th></tr></thead><tbody>' + filas + '</tbody>';
+  const fAum = document.getElementById('lp-aum-fecha');
+  if(fAum && !fAum.value) fAum.value = lpHoy();
+  const fInd = document.getElementById('lp-maestra-fecha');
+  if(fInd && !fInd.value) fInd.value = lpHoy();
+}
+
+// Inserta o, si ya hay una fila con esa misma fecha de vigencia, la corrige.
+async function lpGrabarMaestra(prodId, precio, fecha){
+  const existente = LP_MAESTRA.find(m => m.precio_producto_id === prodId && m.vigente_desde === fecha);
+  if(existente){
+    await sbUpdate('precios_maestra', 'id=eq.' + existente.id, { precio: precio, creado_por: lpUsuario() });
+  } else {
+    await sbInsert('precios_maestra', { precio_producto_id: prodId, precio: precio, vigente_desde: fecha, creado_por: lpUsuario() });
+  }
+}
+
+async function lpGuardarPrecioMaestra(prodId){
+  if(isReadonlyPrecios) return;
+  const inp = document.getElementById('lp-m-input-' + prodId);
+  const fecha = document.getElementById('lp-maestra-fecha').value;
+  const precio = Math.round(Number(inp ? inp.value : ''));
+  if(!precio || precio <= 0){ lpToast('Ingresá un precio válido (número entero)', 'error'); return; }
+  if(!fecha){ lpToast('Indicá desde qué fecha rige', 'error'); return; }
+  const p = lpProd(prodId);
+  const ok = await confirmModal('Precio maestro de "' + lpNombreProd(p) + '":\n' + lpMoneda(precio) + ' vigente desde ' + lpFf(fecha) + '.\n\nLas sublistas que lo incluyen se recalculan por su coeficiente.', 'Cambiar precio maestro');
+  if(!ok) return;
+  if(!bloquear('lp-maestra')) return;
+  try{
+    await lpGrabarMaestra(prodId, precio, fecha);
+    lpToast('Precio maestro guardado');
+    await lpCargarTodo();
+  }catch(e){
+    console.error(e);
+    lpToast('No se pudo guardar — revisá la conexión', 'error');
+  }finally{ desbloquear('lp-maestra'); }
+}
+
+async function lpAplicarAumento(){
+  if(isReadonlyPrecios) return;
+  const pct = Number(document.getElementById('lp-aum-pct').value);
+  const fecha = document.getElementById('lp-aum-fecha').value;
+  if(!pct || pct <= -100){ lpToast('Ingresá el % de aumento', 'error'); return; }
+  if(!fecha){ lpToast('Indicá desde qué fecha rige', 'error'); return; }
+  const factor = 1 + pct / 100;
+  const cambios = [];
+  lpProductosActivos().forEach(p => {
+    // Base: el precio que esté vigente el día anterior a la nueva fecha
+    // (si ya había un precio cargado para esa misma fecha, se recalcula
+    // desde el anterior, no se aplica el % dos veces).
+    const base = LP_MAESTRA.filter(m => m.precio_producto_id === p.id && m.vigente_desde < fecha)
+      .sort((a,b) => b.vigente_desde.localeCompare(a.vigente_desde))[0];
+    if(base) cambios.push({ prod: p, anterior: Number(base.precio), nuevo: lpRedondear(base.precio, factor) });
+  });
+  if(!cambios.length){ lpToast('No hay precios base anteriores a esa fecha', 'error'); return; }
+  const ejemplo = cambios.slice(0,3).map(c => '• ' + lpNombreProd(c.prod) + ': ' + lpMoneda(c.anterior) + ' → ' + lpMoneda(c.nuevo)).join('\n');
+  const ok = await confirmModal('Aumento de ' + pct + '% sobre ' + cambios.length + ' productos de la maestra, vigente desde ' + lpFf(fecha) + '.\n\n' + ejemplo + (cambios.length > 3 ? '\n…' : '') + '\n\nLas sublistas acompañan solas por su coeficiente.', 'Aplicar aumento');
+  if(!ok) return;
+  if(!bloquear('lp-aumento')) return;
+  const btn = document.getElementById('lp-btn-aumento');
+  if(btn){ btn.disabled = true; btn.textContent = 'Aplicando...'; }
+  try{
+    for(const c of cambios){ await lpGrabarMaestra(c.prod.id, c.nuevo, fecha); }
+    document.getElementById('lp-aum-pct').value = '';
+    lpToast('Aumento aplicado a ' + cambios.length + ' productos');
+    await lpCargarTodo();
+  }catch(e){
+    console.error(e);
+    lpToast('Se cortó a mitad del aumento — revisá la conexión y volvé a aplicarlo (no se duplica)', 'error');
+    await lpCargarTodo();
+  }finally{
+    desbloquear('lp-aumento');
+    if(btn){ btn.disabled = false; btn.textContent = 'Aplicar aumento'; }
+  }
+}
+
+// ═══════════════════ SUBLISTAS ═══════════════════
+function lpRenderSelectSublistas(){
+  const sel = document.getElementById('lp-sub-select');
+  if(!sel) return;
+  const actual = sel.value;
+  const subs = [...LP_SUBLISTAS].sort((a,b) => (a.orden||0) - (b.orden||0));
+  sel.innerHTML = subs.map(s => '<option value="' + s.id + '">' + lpEsc(s.codigo + ' — ' + s.nombre) + (s.activo ? '' : ' (inactiva)') + '</option>').join('');
+  if(actual && subs.some(s => String(s.id) === actual)) sel.value = actual;
+}
+
+function lpRenderSublista(){
+  const sel = document.getElementById('lp-sub-select');
+  const tabla = document.getElementById('lp-coef-tabla');
+  if(!sel || !tabla) return;
+  const sub = lpSub(Number(sel.value));
+  if(!sub){ tabla.innerHTML = ''; return; }
+  document.getElementById('lp-sub-codigo').value = sub.codigo;
+  document.getElementById('lp-sub-nombre').value = sub.nombre;
+  document.getElementById('lp-sub-activo').checked = !!sub.activo;
+  const clientes = LP_CLI_SUB.filter(r => r.sublista_id === sub.id && !r.hasta)
+    .map(r => { const c = lpCliente(r.cliente_id); return c ? c.nombre : '?'; }).sort();
+  document.getElementById('lp-sub-clientes').textContent = clientes.length
+    ? 'Clientes con esta sublista: ' + clientes.join(', ')
+    : 'Ningún cliente tiene asignada esta sublista todavía.';
+  const ro = isReadonlyPrecios ? ' disabled' : '';
+  const filas = lpProductosActivos().map(p => {
+    const c = lpCoefAbierto(sub.id, p.id);
+    const m = lpMaestraFila(p.id);
+    const precio = (c && m) ? lpRedondear(m.precio, c.coeficiente) : null;
+    return '<tr>' +
+      '<td><strong>' + lpEsc(p.nombre) + '</strong><br><span style="color:var(--muted)">' + lpEsc(p.variante || '') + '</span></td>' +
+      '<td style="text-align:right;white-space:nowrap">' + (m ? lpMoneda(m.precio) : '—') + '</td>' +
+      '<td><input type="number" step="0.00001" min="0" id="lp-c-' + p.id + '" value="' + (c ? Number(c.coeficiente) : '') + '" style="width:110px;padding:5px 8px" oninput="lpCoefCambio(' + p.id + ')"' + ro + '></td>' +
+      '<td><input type="number" step="1" min="0" id="lp-p-' + p.id + '" value="' + (precio != null ? precio : '') + '" style="width:110px;padding:5px 8px" oninput="lpPrecioCambio(' + p.id + ')"' + ro + '></td>' +
+      '<td style="white-space:nowrap;color:var(--muted)">' + (c ? 'desde ' + lpFf(c.vigente_desde) : '') + '</td>' +
+    '</tr>';
+  }).join('');
+  tabla.innerHTML = '<thead><tr><th>Producto</th><th style="text-align:right">Maestra</th><th>Coeficiente</th><th>Precio sublista</th><th></th></tr></thead><tbody>' + filas + '</tbody>';
+}
+
+// Al tocar el coeficiente se recalcula el precio, y viceversa.
+function lpCoefCambio(prodId){
+  const m = lpMaestraFila(prodId);
+  const cIn = document.getElementById('lp-c-' + prodId);
+  const pIn = document.getElementById('lp-p-' + prodId);
+  if(!m || !cIn || !pIn) return;
+  const c = Number(cIn.value);
+  pIn.value = (cIn.value !== '' && c > 0) ? lpRedondear(m.precio, c) : '';
+}
+function lpPrecioCambio(prodId){
+  const m = lpMaestraFila(prodId);
+  const cIn = document.getElementById('lp-c-' + prodId);
+  const pIn = document.getElementById('lp-p-' + prodId);
+  if(!m || !cIn || !pIn) return;
+  const p = Number(pIn.value);
+  if(pIn.value === '' || !(p > 0)){ cIn.value = ''; return; }
+  cIn.value = lpCoefParaPrecio(Number(m.precio), Math.round(p));
+}
+// Coeficiente de 5 decimales que, con la regla de redondeo, da exactamente
+// el precio pedido. Arranca de precio/maestra y ajusta de a 0,00001 si hace falta.
+function lpCoefParaPrecio(maestra, precio){
+  let c = Math.round((precio / maestra) * 100000) / 100000;
+  for(let i = 0; i < 50 && lpRedondear(maestra, c) !== precio; i++){
+    c = Math.round((c + (lpRedondear(maestra, c) < precio ? 0.00001 : -0.00001)) * 100000) / 100000;
+  }
+  return c;
+}
+
+async function lpGuardarCoeficientes(){
+  if(isReadonlyPrecios) return;
+  const sub = lpSub(Number(document.getElementById('lp-sub-select').value));
+  if(!sub) return;
+  const hoy = lpHoy();
+  const ops = [];
+  for(const p of lpProductosActivos()){
+    const inp = document.getElementById('lp-c-' + p.id);
+    if(!inp) continue;
+    const valor = inp.value === '' ? null : Math.round(Number(inp.value) * 100000) / 100000;
+    if(valor !== null && !(valor > 0)){ lpToast('Coeficiente inválido en ' + lpNombreProd(p), 'error'); return; }
+    const actual = lpCoefAbierto(sub.id, p.id);
+    const actualVal = actual ? Number(actual.coeficiente) : null;
+    if(valor === actualVal) continue;
+    ops.push({ prod: p, actual: actual, valor: valor });
+  }
+  if(!ops.length){ lpToast('No hay cambios para guardar'); return; }
+  const resumen = ops.slice(0,6).map(o => '• ' + lpNombreProd(o.prod) + ': ' + (o.actual ? Number(o.actual.coeficiente) : 'no ofrecido') + ' → ' + (o.valor !== null ? o.valor : 'no ofrecido')).join('\n');
+  const ok = await confirmModal('Sublista ' + sub.codigo + ' — ' + ops.length + ' cambio(s), vigentes desde hoy:\n\n' + resumen + (ops.length > 6 ? '\n…' : ''), 'Guardar coeficientes');
+  if(!ok) return;
+  if(!bloquear('lp-coef')) return;
+  try{
+    for(const o of ops){
+      if(o.actual && o.actual.vigente_desde === hoy){
+        // Corrección del mismo día: se modifica la fila en vez de abrir otra
+        if(o.valor === null) await sbUpdate('precios_coeficientes', 'id=eq.' + o.actual.id, { vigente_hasta: hoy });
+        else await sbUpdate('precios_coeficientes', 'id=eq.' + o.actual.id, { coeficiente: o.valor, creado_por: lpUsuario() });
+        continue;
+      }
+      if(o.actual) await sbUpdate('precios_coeficientes', 'id=eq.' + o.actual.id, { vigente_hasta: hoy });
+      if(o.valor !== null) await sbInsert('precios_coeficientes', { sublista_id: sub.id, precio_producto_id: o.prod.id, coeficiente: o.valor, vigente_desde: hoy, creado_por: lpUsuario() });
+    }
+    lpToast('Coeficientes guardados');
+    await lpCargarTodo();
+  }catch(e){
+    console.error(e);
+    lpToast('No se pudo guardar — revisá la conexión', 'error');
+    await lpCargarTodo();
+  }finally{ desbloquear('lp-coef'); }
+}
+
+async function lpGuardarDatosSublista(){
+  if(isReadonlyPrecios) return;
+  const sub = lpSub(Number(document.getElementById('lp-sub-select').value));
+  if(!sub) return;
+  const codigo = document.getElementById('lp-sub-codigo').value.trim();
+  const nombre = document.getElementById('lp-sub-nombre').value.trim();
+  const activo = document.getElementById('lp-sub-activo').checked;
+  if(!codigo || !nombre){ lpToast('Completá código y nombre', 'error'); return; }
+  if(LP_SUBLISTAS.some(s => s.id !== sub.id && s.codigo.toLowerCase() === codigo.toLowerCase())){ lpToast('Ya existe una sublista con ese código', 'error'); return; }
+  if(!activo && sub.activo && LP_CLI_SUB.some(r => r.sublista_id === sub.id && !r.hasta)){
+    const ok = await confirmModal('Hay clientes con esta sublista asignada. Si la desactivás, dejan de verse sus precios en Grupos de envío.\n\n¿Continuar?', 'Desactivar sublista');
+    if(!ok) return;
+  }
+  try{
+    await sbUpdate('precios_sublistas', 'id=eq.' + sub.id, { codigo: codigo, nombre: nombre, activo: activo });
+    lpToast('Sublista actualizada');
+    await lpCargarTodo();
+  }catch(e){ console.error(e); lpToast('No se pudo guardar — revisá la conexión', 'error'); }
+}
+
+async function lpNuevaSublista(){
+  if(isReadonlyPrecios) return;
+  const codigo = document.getElementById('lp-sub-codigo').value.trim();
+  const nombre = document.getElementById('lp-sub-nombre').value.trim();
+  if(!codigo || !nombre){ lpToast('Escribí el código y el nombre de la nueva sublista arriba', 'error'); return; }
+  if(LP_SUBLISTAS.some(s => s.codigo.toLowerCase() === codigo.toLowerCase())){ lpToast('Ya existe una sublista con ese código — cambialo para crear una nueva', 'error'); return; }
+  const ok = await confirmModal('Crear la sublista "' + codigo + ' — ' + nombre + '" (sin coeficientes; los cargás después).', 'Nueva sublista');
+  if(!ok) return;
+  try{
+    const orden = LP_SUBLISTAS.reduce((mx, s) => Math.max(mx, s.orden || 0), 0) + 10;
+    const filas = await sbInsert('precios_sublistas', { codigo: codigo, nombre: nombre, orden: orden });
+    lpToast('Sublista creada');
+    await lpCargarTodo();
+    const sel = document.getElementById('lp-sub-select');
+    if(sel && filas && filas[0]){ sel.value = String(filas[0].id); lpRenderSublista(); }
+  }catch(e){ console.error(e); lpToast('No se pudo crear — revisá la conexión', 'error'); }
+}
+
+// ═══════════════════ CLIENTES ═══════════════════
+function lpRenderClientes(){
+  const el = document.getElementById('lp-cli-lista');
+  if(!el) return;
+  const q = (document.getElementById('lp-cli-search').value || '').toLowerCase().trim();
+  const soloAsig = document.getElementById('lp-cli-solo-asignados').checked;
+  let lista = LP_CLIENTES.filter(c => c.activo && (!q || c.nombre.toLowerCase().includes(q)));
+  if(soloAsig) lista = lista.filter(c => lpCliSubAbierta(c.id));
+  lista.sort((a,b) => a.nombre.localeCompare(b.nombre));
+  el.innerHTML = lista.length ? lista.map(c => {
+    const cs = lpCliSubAbierta(c.id);
+    const sub = cs ? lpSub(cs.sublista_id) : null;
+    const habs = lpHabAbiertas(c.id);
+    const detalle = sub
+      ? 'Sublista ' + lpEsc(sub.codigo) + ' · ' + habs.length + ' producto(s) habilitado(s)' + (cs.grupo_envio ? ' · Grupo: ' + lpEsc(cs.grupo_envio) : ' · <span style="color:var(--warn)">sin grupo de envío</span>')
+      : '<span style="color:var(--muted)">Sin sublista asignada</span>';
+    return '<div class="item-card"><div><div class="item-name">' + lpEsc(c.nombre) + '</div><div class="item-detail">' + detalle + '</div></div>' +
+      '<div class="item-actions"><button class="btn btn-sm btn-secondary" onclick="lpAbrirCliente(' + c.id + ')">' + (isReadonlyPrecios ? 'Ver' : 'Editar') + '</button></div></div>';
+  }).join('') : '<div class="empty-state"><div class="icon">🏢</div><p>No hay clientes para mostrar.</p></div>';
+}
+
+function lpAbrirCliente(cliId){
+  const c = lpCliente(cliId);
+  if(!c) return;
+  lpCliEditandoId = cliId;
+  const card = document.getElementById('lp-cli-edit-card');
+  card.style.display = '';
+  document.getElementById('lp-cli-edit-titulo').textContent = c.nombre;
+  const cs = lpCliSubAbierta(cliId);
+  const sel = document.getElementById('lp-cli-sublista');
+  const subs = LP_SUBLISTAS.filter(s => s.activo || (cs && s.id === cs.sublista_id)).sort((a,b) => (a.orden||0) - (b.orden||0));
+  sel.innerHTML = '<option value="">— Sin sublista —</option>' + subs.map(s => '<option value="' + s.id + '">' + lpEsc(s.codigo + ' — ' + s.nombre) + '</option>').join('');
+  sel.value = cs ? String(cs.sublista_id) : '';
+  sel.disabled = isReadonlyPrecios;
+  const grupo = document.getElementById('lp-cli-grupo');
+  grupo.value = cs && cs.grupo_envio ? cs.grupo_envio : '';
+  grupo.disabled = isReadonlyPrecios;
+  const grupos = [...new Set(LP_CLI_SUB.filter(r => !r.hasta && r.grupo_envio).map(r => r.grupo_envio))].sort();
+  document.getElementById('lp-grupos-datalist').innerHTML = grupos.map(g => '<option value="' + lpEsc(g) + '">').join('');
+  lpRenderHabilitadosEdicion(true);
+  lpRenderHistorialCliente(cliId);
+  if(card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// inicial=true: marca lo que el cliente ya tiene habilitado; si no, conserva lo que el usuario tildó en pantalla.
+function lpRenderHabilitadosEdicion(inicial){
+  const cont = document.getElementById('lp-cli-habilitados');
+  if(!cont || !lpCliEditandoId) return;
+  const marcados = new Set();
+  if(inicial === true){
+    lpHabAbiertas(lpCliEditandoId).forEach(h => marcados.add(h.precio_producto_id));
+  } else {
+    cont.querySelectorAll('input[type=checkbox]').forEach(ch => { if(ch.checked) marcados.add(Number(ch.dataset.prod)); });
+  }
+  const subId = Number(document.getElementById('lp-cli-sublista').value) || null;
+  const ro = isReadonlyPrecios ? ' disabled' : '';
+  cont.innerHTML = lpProductosActivos().map(p => {
+    const precio = subId ? lpPrecioSublista(subId, p.id) : null;
+    const enSub = precio != null;
+    const chk = marcados.has(p.id);
+    const aviso = (!enSub && chk) ? ' <span class="badge badge-danger">no está en la sublista</span>' : '';
+    return '<label class="vt-chk" style="display:flex;align-items:center;gap:10px;text-transform:none;letter-spacing:0;font-size:.82rem;color:' + (enSub ? 'var(--text)' : 'var(--muted)') + ';margin:0">' +
+      '<input type="checkbox" style="width:auto" data-prod="' + p.id + '"' + (chk ? ' checked' : '') + ro + ' onchange="lpRenderHabilitadosEdicion()"> ' +
+      '<span style="flex:1">' + lpEsc(lpNombreProd(p)) + aviso + '</span>' +
+      '<span style="white-space:nowrap">' + (enSub ? lpMoneda(precio) : '—') + '</span></label>';
+  }).join('');
+}
+
+function lpRenderHistorialCliente(cliId){
+  const el = document.getElementById('lp-cli-historial');
+  if(!el) return;
+  const subs = LP_CLI_SUB.filter(r => r.cliente_id === cliId).sort((a,b) => b.desde.localeCompare(a.desde) || b.id - a.id);
+  const habs = LP_HAB.filter(h => h.cliente_id === cliId).sort((a,b) => b.desde.localeCompare(a.desde) || b.id - a.id);
+  if(!subs.length && !habs.length){ el.innerHTML = ''; return; }
+  const rango = r => lpFf(r.desde) + ' → ' + (r.hasta ? lpFf(r.hasta) : 'hoy');
+  el.innerHTML = '<div class="section-title" style="margin-bottom:8px">Historial</div>' +
+    subs.map(r => { const s = lpSub(r.sublista_id); return '<div class="item-detail">Sublista ' + lpEsc(s ? s.codigo : '?') + (r.grupo_envio ? ' · grupo ' + lpEsc(r.grupo_envio) : '') + ' · ' + rango(r) + '</div>'; }).join('') +
+    habs.map(h => '<div class="item-detail">' + lpEsc(lpNombreProd(lpProd(h.precio_producto_id))) + ' · ' + rango(h) + '</div>').join('');
+}
+
+function lpCerrarEdicionCliente(){
+  lpCliEditandoId = null;
+  const card = document.getElementById('lp-cli-edit-card');
+  if(card) card.style.display = 'none';
+}
+
+async function lpGuardarCliente(){
+  if(isReadonlyPrecios || !lpCliEditandoId) return;
+  const cliId = lpCliEditandoId;
+  const hoy = lpHoy();
+  const subId = Number(document.getElementById('lp-cli-sublista').value) || null;
+  const grupo = document.getElementById('lp-cli-grupo').value.trim() || null;
+  const marcados = new Set();
+  document.querySelectorAll('#lp-cli-habilitados input[type=checkbox]').forEach(ch => { if(ch.checked) marcados.add(Number(ch.dataset.prod)); });
+  if(!subId && marcados.size){ lpToast('Para habilitar productos, primero asigná una sublista', 'error'); return; }
+  const fuera = [...marcados].filter(pid => lpPrecioSublista(subId, pid) == null);
+  if(fuera.length){
+    lpToast('Hay productos habilitados que no están en la sublista elegida — destildalos o agregalos a la sublista', 'error');
+    return;
+  }
+  if(subId && !marcados.size){
+    const ok = await confirmModal('El cliente queda con sublista pero sin ningún producto habilitado (no recibiría precios).\n\n¿Guardar igual?', 'Sin productos habilitados');
+    if(!ok) return;
+  }
+  if(!bloquear('lp-cliente')) return;
+  try{
+    // 1) Sublista + grupo de envío
+    const cs = lpCliSubAbierta(cliId);
+    const cambioSub = (cs ? cs.sublista_id : null) !== subId || (cs ? (cs.grupo_envio || null) : null) !== grupo;
+    if(cambioSub){
+      if(cs && cs.desde === hoy){
+        if(subId) await sbUpdate('precios_cliente_sublista', 'id=eq.' + cs.id, { sublista_id: subId, grupo_envio: grupo, creado_por: lpUsuario() });
+        else await sbUpdate('precios_cliente_sublista', 'id=eq.' + cs.id, { hasta: hoy });
+      } else {
+        if(cs) await sbUpdate('precios_cliente_sublista', 'id=eq.' + cs.id, { hasta: hoy });
+        if(subId) await sbInsert('precios_cliente_sublista', { cliente_id: cliId, sublista_id: subId, grupo_envio: grupo, desde: hoy, creado_por: lpUsuario() });
+      }
+    }
+    // 2) Productos habilitados
+    const abiertas = lpHabAbiertas(cliId);
+    for(const h of abiertas){
+      if(!marcados.has(h.precio_producto_id)) await sbUpdate('precios_habilitaciones', 'id=eq.' + h.id, { hasta: hoy });
+    }
+    for(const pid of marcados){
+      if(!abiertas.some(h => h.precio_producto_id === pid)){
+        await sbInsert('precios_habilitaciones', { cliente_id: cliId, precio_producto_id: pid, desde: hoy, creado_por: lpUsuario() });
+      }
+    }
+    lpToast('Cliente guardado');
+    await lpCargarTodo();
+  }catch(e){
+    console.error(e);
+    lpToast('No se pudo guardar — revisá la conexión', 'error');
+    await lpCargarTodo();
+  }finally{ desbloquear('lp-cliente'); }
+}
+
+// ═══════════════════ GRUPOS DE ENVÍO ═══════════════════
+// Firma de lo que recibe un cliente: sublista + productos habilitados.
+function lpFirmaCliente(cliId){
+  const cs = lpCliSubAbierta(cliId);
+  const prods = lpHabAbiertas(cliId).map(h => h.precio_producto_id).sort((a,b) => a-b);
+  return (cs ? cs.sublista_id : 'sin') + '|' + prods.join(',');
+}
+function lpGrupos(){
+  const grupos = {};
+  LP_CLI_SUB.filter(r => !r.hasta).forEach(r => {
+    const c = lpCliente(r.cliente_id);
+    if(!c || !c.activo) return;
+    const g = r.grupo_envio || '';
+    (grupos[g] = grupos[g] || []).push(r.cliente_id);
+  });
+  return grupos;
+}
+function lpGrupoInconsistente(clientesIds){
+  return new Set(clientesIds.map(lpFirmaCliente)).size > 1;
+}
+
+function lpRenderGrupos(){
+  const el = document.getElementById('lp-grupos-lista');
+  if(!el) return;
+  const grupos = lpGrupos();
+  const nombres = Object.keys(grupos).sort((a,b) => (a === '') - (b === '') || a.localeCompare(b));
+  el.innerHTML = nombres.length ? nombres.map(g => {
+    const ids = grupos[g];
+    const nombresCli = ids.map(id => lpCliente(id).nombre).sort();
+    if(g === ''){
+      return '<div class="item-card"><div><div class="item-name">Sin grupo de envío <span class="badge badge-warn">' + ids.length + '</span></div>' +
+        '<div class="item-detail">Tienen sublista pero no grupo asignado: ' + lpEsc(nombresCli.join(', ')) + '</div></div></div>';
+    }
+    const incons = lpGrupoInconsistente(ids);
+    let cuerpo;
+    if(incons){
+      cuerpo = '<div class="item-detail" style="color:var(--danger)">Los clientes de este grupo no reciben lo mismo:</div>' +
+        ids.map(id => {
+          const cs = lpCliSubAbierta(id); const s = cs ? lpSub(cs.sublista_id) : null;
+          const prods = lpHabAbiertas(id).map(h => lpNombreProd(lpProd(h.precio_producto_id))).join(', ') || 'ninguno';
+          return '<div class="item-detail">• ' + lpEsc(lpCliente(id).nombre) + ': sublista ' + lpEsc(s ? s.codigo : '—') + ' · ' + lpEsc(prods) + '</div>';
+        }).join('');
+    } else {
+      const items = lpItemsGrupo(ids[0]);
+      cuerpo = '<div class="item-detail">Clientes: ' + lpEsc(nombresCli.join(', ')) + '</div>' +
+        (items.length ? items.map(it => '<div class="item-detail">• ' + lpEsc(it.nombre) + ': <strong style="color:var(--text)">' + lpMoneda(it.precio) + '</strong></div>').join('')
+                      : '<div class="item-detail" style="color:var(--warn)">Sin productos habilitados con precio.</div>');
+    }
+    return '<div class="item-card"><div><div class="item-name">' + lpEsc(g) + ' ' +
+      (incons ? '<span class="badge badge-danger">revisar</span>' : '<span class="badge badge-ok">ok</span>') + '</div>' + cuerpo + '</div>' +
+      '<div class="item-actions">' + (incons ? '' : '<button class="btn btn-sm btn-secondary" onclick="lpPdfGrupo(\'' + encodeURIComponent(g).replace(/'/g, '%27') + '\')">📄 PDF</button>') + '</div></div>';
+  }).join('') : '<div class="empty-state"><div class="icon">📨</div><p>Todavía no hay clientes con sublista asignada.<br>Asignalos desde la pestaña "🏢 Clientes".</p></div>';
+}
+
+// Productos y precios que recibe un cliente (vigentes hoy), en orden de la maestra.
+function lpItemsGrupo(cliId){
+  const cs = lpCliSubAbierta(cliId);
+  if(!cs) return [];
+  const habs = new Set(lpHabAbiertas(cliId).map(h => h.precio_producto_id));
+  return lpProductosActivos().filter(p => habs.has(p.id)).map(p => ({
+    prod: p, nombre: lpNombreProd(p), precio: lpPrecioSublista(cs.sublista_id, p.id)
+  })).filter(it => it.precio != null);
+}
+
+function lpRenderAlertas(){
+  const el = document.getElementById('lp-alerts-banner');
+  if(!el) return;
+  const grupos = lpGrupos();
+  const malos = Object.keys(grupos).filter(g => g !== '' && lpGrupoInconsistente(grupos[g]));
+  const sinGrupo = (grupos[''] || []).length;
+  let html = '';
+  if(malos.length) html += '<div class="alert-item danger"><div class="alert-dot"></div>Grupos de envío con clientes que no reciben lo mismo: ' + lpEsc(malos.join(', ')) + ' — revisalos en "📨 Grupos de envío" (y la lista de Thunderbird).</div>';
+  if(sinGrupo) html += '<div class="alert-item warn"><div class="alert-dot"></div>' + sinGrupo + ' cliente(s) con sublista pero sin grupo de envío.</div>';
+  el.innerHTML = html;
+}
+
+// PDF simple por grupo (el texto de la nota de Word se suma en una próxima revisión).
+function lpPdfGrupo(grupoCod){
+  const g = decodeURIComponent(grupoCod);
+  const ids = lpGrupos()[g] || [];
+  if(!ids.length) return;
+  if(lpGrupoInconsistente(ids)){ lpToast('El grupo tiene clientes que no reciben lo mismo — corregilo primero', 'error'); return; }
+  const items = lpItemsGrupo(ids[0]);
+  if(!items.length){ lpToast('El grupo no tiene productos con precio', 'error'); return; }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  doc.setFontSize(14);
+  doc.text('BBF Catering — Lista de precios', 14, 16);
+  doc.setFontSize(10);
+  doc.text('Precios vigentes al ' + lpFf(lpHoy()), 14, 23);
+  doc.autoTable({
+    startY: 29,
+    head: [['Producto', 'Detalle', 'Precio']],
+    body: items.map(it => [it.prod.nombre, it.prod.variante || '', lpMoneda(it.precio)]),
+    theme: 'grid',
+    headStyles: { fillColor: [29,158,117], textColor: 255 },
+    styles: { fontSize: 10 },
+    columnStyles: { 2: { halign: 'right', cellWidth: 35 } }
+  });
+  const nombreArchivo = 'Precios_' + g.replace(/[^A-Za-z0-9_-]+/g, '_') + '_' + lpHoy() + '.pdf';
+  doc.save(nombreArchivo);
+  lpToast('PDF generado');
+}
+
+// ── APERTURA DEL MÓDULO (mismo patrón que Ventas) ──
+function abrirFullscreenPrecios(perm){
+  const overlay = document.getElementById('fullscreen-overlay');
+  const contentEl = document.getElementById('fullscreen-content');
+  const nameEl = document.getElementById('fs-module-name');
+  const logoWrap = document.getElementById('fs-logo-wrap');
+  const userInfoEl = document.getElementById('fs-user-info');
+  const readonlyTagEl = document.getElementById('fs-readonly-tag');
+
+  const sidebarLogo = document.querySelector('.sidebar-logo');
+  if(sidebarLogo) logoWrap.innerHTML = sidebarLogo.innerHTML;
+
+  nameEl.textContent = 'Listas de precios';
+  if(userInfoEl) userInfoEl.textContent = (typeof currentUser !== 'undefined' && currentUser) ? currentUser.name : '';
+
+  if(readonlyTagEl){
+    readonlyTagEl.innerHTML = perm === 'read'
+      ? '<span class="fullscreen-readonly-tag"><i class="ti ti-eye" style="font-size:12px"></i> Solo lectura — podés consultar pero no modificar precios</span>'
+      : '';
+  }
+
+  contentEl.innerHTML = preciosModuloHTML;
+  overlay.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+
+  try {
+    isReadonlyPrecios = (perm === 'read');
+    lpCliEditandoId = null;
+    lpAplicarReadonly();
+    lpCargarTodo();
+  } catch(e){ console.warn('Listas de precios init:', e); }
 }
 
 </script>
