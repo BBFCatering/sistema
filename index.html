@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<meta charset="UTF-10">
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BBF Gestión en Nube</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
@@ -6356,7 +6356,7 @@ function renderWelcome() {
   document.getElementById('topbarTitle').textContent = 'Inicio';
   const permPill = document.getElementById('topbarPerm');
   permPill.className = '';
-  permPill.innerHTML = '<span style="font-size:10px;color:var(--text2);letter-spacing:.5px;opacity:.7">Rev:0103</span>';
+  permPill.innerHTML = '<span style="font-size:10px;color:var(--text2);letter-spacing:.5px;opacity:.7">Rev:0104</span>';
 
   const hora = new Date().getHours();
   const saludo = hora < 12 ? 'Buenos días' : hora < 19 ? 'Buenas tardes' : 'Buenas noches';
@@ -12395,6 +12395,7 @@ const preciosModuloHTML = `<div class="stock-module" id="precios-module-wrap">
     <button class="tab" onclick="lpSwitchTab('sublistas')">📑 Sublistas</button>
     <button class="tab" onclick="lpSwitchTab('clientes')">🏢 Clientes</button>
     <button class="tab" onclick="lpSwitchTab('grupos')">📨 Grupos de envío</button>
+    <button class="tab" onclick="lpSwitchTab('historial')">📈 Historial</button>
   </div>
 
   <div id="lp-alerts-banner" class="alerts-banner"></div>
@@ -12408,6 +12409,7 @@ const preciosModuloHTML = `<div class="stock-module" id="precios-module-wrap">
         <div><label>Vigente desde <span class="req">*</span></label><input type="date" id="lp-aum-fecha"></div>
       </div>
       <p class="hint">Se aplica el mismo % a todos los productos activos de la maestra, con la regla de redondeo (fracción mayor a 0,30 sube). Las sublistas acompañan solas por su coeficiente. Si la fecha es futura, los precios actuales siguen vigentes hasta ese día.</p>
+      <label class="vt-chk" style="margin-top:12px;text-transform:none;letter-spacing:0"><input type="checkbox" id="lp-aum-listado" checked style="width:auto"> Descargar antes el "Listado para administración" vigente (respaldo en PDF de cómo estaba todo antes del aumento)</label>
       <div style="margin-top:14px"><button class="btn btn-primary" id="lp-btn-aumento" onclick="lpAplicarAumento()">Aplicar aumento</button></div>
     </div>
     <div class="section-header">
@@ -12477,7 +12479,10 @@ const preciosModuloHTML = `<div class="stock-module" id="precios-module-wrap">
   <div id="panellp-grupos" class="panel">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
       <p class="hint" style="margin:0;flex:1;min-width:260px">Cada grupo corresponde a una lista de distribución de Thunderbird. Todos los clientes de un grupo tienen que tener la misma sublista y los mismos productos habilitados, porque reciben el mismo PDF.</p>
-      <button class="btn btn-sm btn-secondary" onclick="lpPdfListadoGrupos()">📄 Listado para administración</button>
+      <div style="display:flex;gap:6px;align-items:center">
+        <input type="date" id="lp-listado-fecha" style="width:auto;padding:5px 8px" title="Fecha del listado (por defecto hoy)">
+        <button class="btn btn-sm btn-secondary" onclick="lpPdfListadoGrupos()">📄 Listado para administración</button>
+      </div>
     </div>
     <div class="card" id="lp-nota-card" style="display:none">
       <div class="card-title" id="lp-nota-titulo">Nota de precios</div>
@@ -12496,6 +12501,18 @@ const preciosModuloHTML = `<div class="stock-module" id="precios-module-wrap">
       </div>
     </div>
     <div id="lp-grupos-lista" class="item-list"></div>
+  </div>
+
+  <!-- HISTORIAL DE PRECIOS -->
+  <div id="panellp-historial" class="panel">
+    <div class="card">
+      <div class="form-grid">
+        <div><label>Producto</label><select id="lp-his-prod" onchange="lpRenderHistorialPrecios()"></select></div>
+        <div><label>Ver en</label><select id="lp-his-donde" onchange="lpRenderHistorialPrecios()"></select></div>
+      </div>
+      <p class="hint">Cada renglón es un período en que el precio se mantuvo igual. "Lista maestra" muestra el precio base; una sublista muestra maestra × coeficiente; un cliente muestra lo que pagaba según la sublista que tenía y si el producto estaba habilitado.</p>
+    </div>
+    <div style="overflow-x:auto"><table class="stock-table listado-table" id="lp-his-tabla"></table></div>
   </div>
 
   </div>
@@ -12564,23 +12581,33 @@ function lpMaestraFutura(prodId){
     .sort((a,b) => a.vigente_desde.localeCompare(b.vigente_desde))[0] || null;
 }
 // Coeficiente vigente (fila abierta) de una sublista para un producto
-function lpCoefAbierto(subId, prodId){
+// Fila vigente en una fecha: desde <= f y (sin hasta o hasta > f). Una fila cerrada
+// con hasta = X ya no rige el día X (ese día rige la fila nueva).
+function lpVigenteEn(desde, hasta, f){ return desde <= f && (!hasta || hasta > f); }
+function lpCoefAbierto(subId, prodId, fecha){
+  if(fecha) return LP_COEF.find(c => c.sublista_id === subId && c.precio_producto_id === prodId && lpVigenteEn(c.vigente_desde, c.vigente_hasta, fecha)) || null;
   return LP_COEF.find(c => c.sublista_id === subId && c.precio_producto_id === prodId && !c.vigente_hasta) || null;
 }
 function lpPrecioSublista(subId, prodId, fecha){
-  const c = lpCoefAbierto(subId, prodId);
+  const c = lpCoefAbierto(subId, prodId, fecha);
   const m = lpMaestraFila(prodId, fecha);
   if(!c || !m) return null;
   return lpRedondear(m.precio, c.coeficiente);
 }
-function lpCliSubAbierta(cliId){ return LP_CLI_SUB.find(r => r.cliente_id === cliId && !r.hasta) || null; }
-function lpHabAbiertas(cliId){ return LP_HAB.filter(h => h.cliente_id === cliId && !h.hasta); }
+function lpCliSubAbierta(cliId, fecha){
+  if(fecha) return LP_CLI_SUB.find(r => r.cliente_id === cliId && lpVigenteEn(r.desde, r.hasta, fecha)) || null;
+  return LP_CLI_SUB.find(r => r.cliente_id === cliId && !r.hasta) || null;
+}
+function lpHabAbiertas(cliId, fecha){
+  if(fecha) return LP_HAB.filter(h => h.cliente_id === cliId && lpVigenteEn(h.desde, h.hasta, fecha));
+  return LP_HAB.filter(h => h.cliente_id === cliId && !h.hasta);
+}
 
 // ── TABS ──────────────────────────────────────────────
 function lpSwitchTab(tab){
   const wrap = document.getElementById('precios-module-wrap');
   if(!wrap) return;
-  const tabs = ['maestra','sublistas','clientes','grupos'];
+  const tabs = ['maestra','sublistas','clientes','grupos','historial'];
   wrap.querySelectorAll('.tabs .tab').forEach((t,i) => t.classList.toggle('active', tabs[i] === tab));
   wrap.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   const panel = document.getElementById('panellp-' + tab);
@@ -12616,6 +12643,8 @@ function lpRenderTodo(){
   lpRenderClientes();
   lpRenderGrupos();
   lpRenderAlertas();
+  lpRenderHistorialSelects();
+  lpRenderHistorialPrecios();
   if(lpCliEditandoId) lpAbrirCliente(lpCliEditandoId);
   lpAplicarReadonly();
 }
@@ -12708,6 +12737,11 @@ async function lpAplicarAumento(){
   const ok = await confirmModal('Aumento de ' + pct + '% sobre ' + cambios.length + ' productos de la maestra, vigente desde ' + lpFf(fecha) + '.\n\n' + ejemplo + (cambios.length > 3 ? '\n…' : '') + '\n\nLas sublistas acompañan solas por su coeficiente.', 'Aplicar aumento');
   if(!ok) return;
   if(!bloquear('lp-aumento')) return;
+  // Respaldo: listado de cómo estaba todo hoy, antes de grabar el aumento
+  const chkListado = document.getElementById('lp-aum-listado');
+  if(chkListado && chkListado.checked){
+    try{ lpPdfListadoGrupos(lpHoy(), '(antes del aumento)'); }catch(e){ console.warn('Listado previo al aumento:', e); }
+  }
   const btn = document.getElementById('lp-btn-aumento');
   if(btn){ btn.disabled = true; btn.textContent = 'Aplicando...'; }
   try{
@@ -13015,23 +13049,23 @@ async function lpGuardarCliente(){
 
 // ═══════════════════ GRUPOS DE ENVÍO ═══════════════════
 // Firma de lo que recibe un cliente: sublista + productos habilitados.
-function lpFirmaCliente(cliId){
-  const cs = lpCliSubAbierta(cliId);
-  const prods = lpHabAbiertas(cliId).map(h => h.precio_producto_id).sort((a,b) => a-b);
+function lpFirmaCliente(cliId, fecha){
+  const cs = lpCliSubAbierta(cliId, fecha);
+  const prods = lpHabAbiertas(cliId, fecha).map(h => h.precio_producto_id).sort((a,b) => a-b);
   return (cs ? cs.sublista_id : 'sin') + '|' + prods.join(',');
 }
-function lpGrupos(){
+function lpGrupos(fecha){
   const grupos = {};
-  LP_CLI_SUB.filter(r => !r.hasta).forEach(r => {
+  LP_CLI_SUB.filter(r => fecha ? lpVigenteEn(r.desde, r.hasta, fecha) : !r.hasta).forEach(r => {
     const c = lpCliente(r.cliente_id);
-    if(!c || !c.activo) return;
+    if(!c || (!fecha && !c.activo)) return;
     const g = r.grupo_envio || '';
     (grupos[g] = grupos[g] || []).push(r.cliente_id);
   });
   return grupos;
 }
-function lpGrupoInconsistente(clientesIds){
-  return new Set(clientesIds.map(lpFirmaCliente)).size > 1;
+function lpGrupoInconsistente(clientesIds, fecha){
+  return new Set(clientesIds.map(id => lpFirmaCliente(id, fecha))).size > 1;
 }
 
 function lpRenderGrupos(){
@@ -13080,17 +13114,17 @@ function lpRenderGrupos(){
 
 // Explica qué no coincide en un grupo inconsistente, comparando cada cliente
 // contra lo que recibe la mayoría (Rev:0102).
-function lpDiferenciasGrupo(ids){
+function lpDiferenciasGrupo(ids, fecha){
   const cuenta = {};
-  ids.forEach(id => { const f = lpFirmaCliente(id); cuenta[f] = (cuenta[f] || 0) + 1; });
+  ids.forEach(id => { const f = lpFirmaCliente(id, fecha); cuenta[f] = (cuenta[f] || 0) + 1; });
   const firmaRef = Object.keys(cuenta).sort((a,b) => cuenta[b] - cuenta[a])[0];
-  const refId = ids.find(id => lpFirmaCliente(id) === firmaRef);
-  const subDe = id => { const cs = lpCliSubAbierta(id); const s = cs ? lpSub(cs.sublista_id) : null; return s ? s.codigo : '—'; };
-  const prodsDe = id => new Set(lpHabAbiertas(id).map(h => h.precio_producto_id));
+  const refId = ids.find(id => lpFirmaCliente(id, fecha) === firmaRef);
+  const subDe = id => { const cs = lpCliSubAbierta(id, fecha); const s = cs ? lpSub(cs.sublista_id) : null; return s ? s.codigo : '—'; };
+  const prodsDe = id => new Set(lpHabAbiertas(id, fecha).map(h => h.precio_producto_id));
   const refSub = subDe(refId), refProds = prodsDe(refId);
   const quien = ids.length > 2 ? 'el resto del grupo' : lpCliente(refId).nombre;
   const out = [];
-  ids.filter(id => lpFirmaCliente(id) !== firmaRef).forEach(id => {
+  ids.filter(id => lpFirmaCliente(id, fecha) !== firmaRef).forEach(id => {
     const nom = lpCliente(id).nombre;
     if(subDe(id) !== refSub) out.push(nom + ' tiene sublista ' + subDe(id) + ' y ' + quien + ' tiene ' + refSub + ' (mismos productos pueden tener precios distintos).');
     const prods = prodsDe(id);
@@ -13138,47 +13172,64 @@ async function lpRenombrarGrupo(gCod){
 
 // Listado para administración (Rev:0103): todos los grupos con sus clientes,
 // sublista y productos (nombre del sistema + código de facturación + precio vigente).
-function lpPdfListadoGrupos(){
-  const grupos = lpGrupos();
+function lpPdfListadoGrupos(fechaParam, sufijoArchivo){
+  // Fecha del listado: la que se pase, la del campo de la pantalla o hoy (Rev:0104).
+  const inpF = document.getElementById('lp-listado-fecha');
+  const f = fechaParam || (inpF && inpF.value) || lpHoy();
+  const esHoy = f === lpHoy();
+  const grupos = lpGrupos(f);
   const nombres = Object.keys(grupos).filter(g => g !== '').sort((a,b) => a.localeCompare(b));
-  if(!nombres.length && !(grupos[''] || []).length){ lpToast('No hay grupos para listar', 'error'); return; }
+  if(!nombres.length && !(grupos[''] || []).length){ lpToast('No hay grupos para listar en esa fecha', 'error'); return; }
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  const mx = 14, ancho = 182;
+  const mx = 14, ancho = 182, colW = ancho / 3, lhCli = 5;
   let y = 16;
   doc.setFont('helvetica', 'bold'); doc.setFontSize(14);
   doc.text('BBF — Listas de precios por grupo de envío', mx, y);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-  doc.text('Precios vigentes al ' + lpFf(lpHoy()) + ' · ' + nombres.length + ' grupos', mx, y + 6);
+  doc.text('Precios vigentes al ' + lpFf(f) + (esHoy ? '' : ' (reconstruido con el historial; nombres de grupos y clientes actuales)') + ' · ' + nombres.length + ' grupos · emitido el ' + lpFf(lpHoy()), mx, y + 6);
   y += 14;
   const espacio = (mm) => { if(y + mm > 282){ doc.addPage(); y = 16; } };
+  // Clientes en 3 columnas (0%, 33%, 66% del ancho); un nombre que no entra
+  // en su columna ocupa también la siguiente y el próximo se corre un lugar.
+  const clientesEnColumnas = (lista) => {
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5);
+    let col = 0;
+    lista.forEach(n => {
+      const span = Math.min(3, Math.max(1, Math.ceil((doc.getTextWidth(n) + 3) / colW)));
+      if(col + span > 3){ col = 0; y += lhCli; }
+      if(col === 0) espacio(lhCli);
+      doc.text(n, mx + col * colW, y);
+      col += span;
+      if(col >= 3){ col = 0; y += lhCli; }
+    });
+    if(col !== 0) y += lhCli;
+  };
   nombres.forEach(g => {
     const ids = grupos[g];
-    const incons = lpGrupoInconsistente(ids);
-    const cs = lpCliSubAbierta(ids[0]);
+    const incons = lpGrupoInconsistente(ids, f);
+    const cs = lpCliSubAbierta(ids[0], f);
     const sub = cs ? lpSub(cs.sublista_id) : null;
-    const clientes = ids.map(id => lpCliente(id).nombre).sort().join(', ');
-    const lineasCli = doc.splitTextToSize('Clientes: ' + clientes, ancho);
-    espacio(14 + lineasCli.length * 4.5);
+    espacio(20);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
     doc.text(g + (incons ? '  (REVISAR)' : ''), mx, y);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
     if(!incons) doc.text('Sublista ' + (sub ? sub.codigo + ' — ' + sub.nombre : '—'), mx + ancho, y, { align: 'right' });
-    y += 5;
-    doc.text(lineasCli, mx, y);
-    y += lineasCli.length * 4.5;
+    y += 5.5;
+    clientesEnColumnas(ids.map(id => lpCliente(id).nombre).sort((a,b) => a.localeCompare(b)));
     if(incons){
+      doc.setFontSize(9);
       doc.setTextColor(200, 30, 30);
-      lpDiferenciasGrupo(ids).forEach(t => { const l = doc.splitTextToSize('• ' + t, ancho); espacio(l.length * 4.5); doc.text(l, mx, y); y += l.length * 4.5; });
+      lpDiferenciasGrupo(ids, f).forEach(t => { const l = doc.splitTextToSize('• ' + t, ancho); espacio(l.length * 4.5); doc.text(l, mx, y); y += l.length * 4.5; });
       doc.setTextColor(0, 0, 0);
       y += 4;
       return;
     }
-    const items = lpItemsGrupo(ids[0]);
+    const items = lpItemsGrupo(ids[0], f);
     doc.autoTable({
-      startY: y + 1,
+      startY: y,
       margin: { left: mx, right: mx },
-      head: [['Cód. fact.', 'Producto', 'Precio']],
+      head: [['Cód. fact.', 'Producto', { content: 'Precio', styles: { halign: 'right' } }]],
       body: items.map(it => [it.prod.codigo_facturacion || '—', it.nombre, lpMoneda(it.precio)]),
       theme: 'grid',
       headStyles: { fillColor: [29,158,117], textColor: 255, fontSize: 8.5 },
@@ -13187,20 +13238,20 @@ function lpPdfListadoGrupos(){
     });
     y = doc.lastAutoTable.finalY + 8;
   });
-  const sinGrupo = (grupos[''] || []).map(id => lpCliente(id).nombre).sort();
+  const sinGrupo = (grupos[''] || []).map(id => lpCliente(id).nombre).sort((a,b) => a.localeCompare(b));
   if(sinGrupo.length){
-    const l = doc.splitTextToSize(sinGrupo.join(', '), ancho);
-    espacio(10 + l.length * 4.5);
+    espacio(14);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-    doc.text('Clientes con sublista pero sin grupo de envío', mx, y); y += 5;
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    doc.text(l, mx, y);
+    doc.text('Clientes con sublista pero sin grupo de envío', mx, y); y += 5.5;
+    clientesEnColumnas(sinGrupo);
   }
   const total = doc.getNumberOfPages();
+  doc.setFont('helvetica', 'normal');
   for(let i = 1; i <= total; i++){ doc.setPage(i); doc.setFontSize(8); doc.text('Página ' + i + ' de ' + total, mx + ancho, 292, { align: 'right' }); }
-  doc.save('Listado grupos de envio ' + lpHoy() + '.pdf');
+  doc.save('Listado grupos de envio al ' + f + (sufijoArchivo ? ' ' + sufijoArchivo : '') + '.pdf');
   lpToast('Listado generado');
 }
+
 
 // Período bimestral para el nombre del archivo: Dic-Ene, Feb-Mar, Abr-May, Jun-Jul, Ago-Sep, Oct-Nov.
 function lpPeriodoBimestre(iso){
@@ -13214,12 +13265,12 @@ function lpPeriodoBimestre(iso){
 }
 
 // Productos y precios que recibe un cliente (vigentes hoy), en orden de la maestra.
-function lpItemsGrupo(cliId){
-  const cs = lpCliSubAbierta(cliId);
+function lpItemsGrupo(cliId, fecha){
+  const cs = lpCliSubAbierta(cliId, fecha);
   if(!cs) return [];
-  const habs = new Set(lpHabAbiertas(cliId).map(h => h.precio_producto_id));
+  const habs = new Set(lpHabAbiertas(cliId, fecha).map(h => h.precio_producto_id));
   return lpProductosActivos().filter(p => habs.has(p.id)).map(p => ({
-    prod: p, nombre: lpNombreProd(p), precio: lpPrecioSublista(cs.sublista_id, p.id)
+    prod: p, nombre: lpNombreProd(p), precio: lpPrecioSublista(cs.sublista_id, p.id, fecha)
   })).filter(it => it.precio != null);
 }
 
@@ -13370,6 +13421,98 @@ function lpPdfNota(grupo, intro, lineas, cierre, periodo){
   const archivo = 'Precios bimestre ' + (periodo || lpPeriodoBimestre(lpHoy())).replace(/[^A-Za-z0-9 _-]+/g, '') + ' -' + ident + '.pdf';
   doc.save(archivo);
 }
+
+// ═══════════════════ HISTORIAL DE PRECIOS (Rev:0104) ═══════════════════
+// Reconstruye, fecha por fecha, el precio de un producto en la maestra, en una
+// sublista o para un cliente, usando las fechas guardadas (nada se borra).
+function lpRenderHistorialSelects(){
+  const selP = document.getElementById('lp-his-prod');
+  const selD = document.getElementById('lp-his-donde');
+  if(!selP || !selD) return;
+  const vp = selP.value, vd = selD.value;
+  selP.innerHTML = LP_PRODUCTOS.slice().sort((a,b) => (a.orden||0) - (b.orden||0))
+    .map(p => '<option value="' + p.id + '">' + lpEsc(lpNombreProd(p)) + (p.activo ? '' : ' (inactivo)') + '</option>').join('');
+  const subs = LP_SUBLISTAS.slice().sort((a,b) => (a.orden||0) - (b.orden||0));
+  const cliIds = [...new Set(LP_CLI_SUB.map(r => r.cliente_id))];
+  const clis = cliIds.map(lpCliente).filter(Boolean).sort((a,b) => a.nombre.localeCompare(b.nombre));
+  selD.innerHTML = '<option value="m">Lista maestra</option>' +
+    '<optgroup label="Sublistas">' + subs.map(s => '<option value="s:' + s.id + '">' + lpEsc(s.codigo + ' — ' + s.nombre) + '</option>').join('') + '</optgroup>' +
+    '<optgroup label="Clientes">' + clis.map(c => '<option value="c:' + c.id + '">' + lpEsc(c.nombre) + '</option>').join('') + '</optgroup>';
+  if(vp && [...selP.options].some(o => o.value === vp)) selP.value = vp;
+  if(vd && [...selD.options].some(o => o.value === vd)) selD.value = vd;
+}
+
+function lpRenderHistorialPrecios(){
+  const tabla = document.getElementById('lp-his-tabla');
+  const selP = document.getElementById('lp-his-prod');
+  const selD = document.getElementById('lp-his-donde');
+  if(!tabla || !selP || !selD || !selP.value) return;
+  const prodId = Number(selP.value);
+  const donde = selD.value || 'm';
+  const [tipo, idTxt] = donde.split(':');
+  const id = Number(idTxt);
+  // Fechas en que algo pudo cambiar
+  const fechas = new Set();
+  LP_MAESTRA.filter(m => m.precio_producto_id === prodId).forEach(m => fechas.add(m.vigente_desde));
+  const sumarCoef = subId => LP_COEF.filter(c => c.sublista_id === subId && c.precio_producto_id === prodId)
+    .forEach(c => { fechas.add(c.vigente_desde); if(c.vigente_hasta) fechas.add(c.vigente_hasta); });
+  if(tipo === 's') sumarCoef(id);
+  if(tipo === 'c'){
+    LP_CLI_SUB.filter(r => r.cliente_id === id).forEach(r => { fechas.add(r.desde); if(r.hasta) fechas.add(r.hasta); sumarCoef(r.sublista_id); });
+    LP_HAB.filter(h => h.cliente_id === id && h.precio_producto_id === prodId).forEach(h => { fechas.add(h.desde); if(h.hasta) fechas.add(h.hasta); });
+  }
+  const orden = [...fechas].sort();
+  // Estado en cada fecha
+  const estados = orden.map(f => {
+    const m = lpMaestraFila(prodId, f);
+    const e = { desde: f, maestra: m ? Number(m.precio) : null, sub: '', coef: null, precio: null, nota: '' };
+    if(tipo === 'm'){ e.precio = e.maestra; }
+    else {
+      let subId = id;
+      if(tipo === 'c'){
+        const cs = lpCliSubAbierta(id, f);
+        if(!cs){ e.nota = 'sin sublista asignada'; return e; }
+        subId = cs.sublista_id;
+        const s = lpSub(subId); e.sub = s ? s.codigo : '?';
+        const hab = lpHabAbiertas(id, f).some(h => h.precio_producto_id === prodId);
+        if(!hab) e.nota = 'no habilitado';
+      }
+      const c = lpCoefAbierto(subId, prodId, f);
+      if(!c){ e.nota = e.nota || 'no se ofrece en la sublista'; }
+      else {
+        e.coef = Number(c.coeficiente);
+        if(e.maestra != null) e.precio = lpRedondear(e.maestra, e.coef);
+      }
+      if(e.nota) e.precio = null;
+    }
+    return e;
+  });
+  // Unir períodos consecutivos iguales
+  const firma = e => [e.maestra, e.sub, e.coef, e.precio, e.nota].join('|');
+  const periodos = [];
+  estados.forEach(e => {
+    const ult = periodos[periodos.length - 1];
+    if(ult && firma(ult) === firma(e)) return;
+    periodos.push(e);
+  });
+  periodos.forEach((p, i) => { p.hasta = periodos[i+1] ? periodos[i+1].desde : null; });
+  const hoy = lpHoy();
+  const filas = periodos.slice().reverse().map(p => {
+    const futuro = p.desde > hoy;
+    const actual = p.desde <= hoy && (!p.hasta || p.hasta > hoy);
+    const rango = lpFf(p.desde) + ' → ' + (p.hasta ? lpFf(p.hasta) : (futuro ? '' : 'hoy'));
+    return '<tr' + (actual ? ' style="background:rgba(29,158,117,.12)"' : '') + '>' +
+      '<td style="white-space:nowrap">' + rango + (futuro ? ' <span class="badge badge-warn">próximo</span>' : '') + (actual ? ' <span class="badge badge-ok">vigente</span>' : '') + '</td>' +
+      (tipo === 'c' ? '<td>' + lpEsc(p.sub || '—') + '</td>' : '') +
+      (tipo !== 'm' ? '<td style="text-align:right">' + (p.maestra != null ? lpMoneda(p.maestra) : '—') + '</td><td style="text-align:right">' + (p.coef != null ? p.coef : '—') + '</td>' : '') +
+      '<td style="text-align:right"><strong>' + (p.precio != null ? lpMoneda(p.precio) : '<span style="color:var(--muted)">' + lpEsc(p.nota || '—') + '</span>') + '</strong></td></tr>';
+  }).join('');
+  tabla.innerHTML = '<thead><tr><th>Período</th>' + (tipo === 'c' ? '<th>Sublista</th>' : '') +
+    (tipo !== 'm' ? '<th style="text-align:right">Maestra</th><th style="text-align:right">Coeficiente</th>' : '') +
+    '<th style="text-align:right">Precio</th></tr></thead><tbody>' +
+    (filas || '<tr><td colspan="5" style="color:var(--muted)">Sin datos para este producto.</td></tr>') + '</tbody>';
+}
+
 
 // ── APERTURA DEL MÓDULO (mismo patrón que Ventas) ──
 function abrirFullscreenPrecios(perm){
