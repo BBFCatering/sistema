@@ -6356,7 +6356,7 @@ function renderWelcome() {
   document.getElementById('topbarTitle').textContent = 'Inicio';
   const permPill = document.getElementById('topbarPerm');
   permPill.className = '';
-  permPill.innerHTML = '<span style="font-size:10px;color:var(--text2);letter-spacing:.5px;opacity:.7">Rev:0101</span>';
+  permPill.innerHTML = '<span style="font-size:10px;color:var(--text2);letter-spacing:.5px;opacity:.7">Rev:0103</span>';
 
   const hora = new Date().getHours();
   const saludo = hora < 12 ? 'Buenos días' : hora < 19 ? 'Buenas tardes' : 'Buenas noches';
@@ -12475,10 +12475,15 @@ const preciosModuloHTML = `<div class="stock-module" id="precios-module-wrap">
 
   <!-- GRUPOS DE ENVÍO -->
   <div id="panellp-grupos" class="panel">
-    <p class="hint" style="margin-bottom:14px">Cada grupo corresponde a una lista de distribución de Thunderbird. Todos los clientes de un grupo tienen que tener la misma sublista y los mismos productos habilitados, porque reciben el mismo PDF.</p>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+      <p class="hint" style="margin:0;flex:1;min-width:260px">Cada grupo corresponde a una lista de distribución de Thunderbird. Todos los clientes de un grupo tienen que tener la misma sublista y los mismos productos habilitados, porque reciben el mismo PDF.</p>
+      <button class="btn btn-sm btn-secondary" onclick="lpPdfListadoGrupos()">📄 Listado para administración</button>
+    </div>
     <div class="card" id="lp-nota-card" style="display:none">
       <div class="card-title" id="lp-nota-titulo">Nota de precios</div>
       <p class="hint" style="margin-bottom:12px">La fecha (San Nicolás, día de hoy) se pone sola. El texto y los nombres quedan guardados y se proponen la próxima vez.</p>
+      <label>Período (para el nombre del archivo)</label>
+      <input type="text" id="lp-nota-periodo" style="width:200px;margin-bottom:14px" placeholder="Dic26-Ene27">
       <label>Texto de apertura</label>
       <textarea id="lp-nota-intro" rows="4" style="width:100%;margin-bottom:14px"></textarea>
       <label>Productos — nombre que ve el cliente</label>
@@ -13045,6 +13050,8 @@ function lpRenderGrupos(){
     let cuerpo;
     if(incons){
       cuerpo = '<div class="item-detail" style="color:var(--danger)">Los clientes de este grupo no reciben lo mismo:</div>' +
+        lpDiferenciasGrupo(ids).map(t => '<div class="item-detail" style="color:var(--danger)">⚠ ' + lpEsc(t) + '</div>').join('') +
+        '<div class="item-detail" style="margin-top:6px">Detalle por cliente:</div>' +
         ids.map(id => {
           const cs = lpCliSubAbierta(id); const s = cs ? lpSub(cs.sublista_id) : null;
           const prods = lpHabAbiertas(id).map(h => lpNombreProd(lpProd(h.precio_producto_id))).join(', ') || 'ninguno';
@@ -13056,10 +13063,154 @@ function lpRenderGrupos(){
         (items.length ? items.map(it => '<div class="item-detail">• ' + lpEsc(it.nombre) + ': <strong style="color:var(--text)">' + lpMoneda(it.precio) + '</strong></div>').join('')
                       : '<div class="item-detail" style="color:var(--warn)">Sin productos habilitados con precio.</div>');
     }
-    return '<div class="item-card"><div><div class="item-name">' + lpEsc(g) + ' ' +
-      (incons ? '<span class="badge badge-danger">revisar</span>' : '<span class="badge badge-ok">ok</span>') + '</div>' + cuerpo + '</div>' +
-      '<div class="item-actions">' + (incons ? '' : '<button class="btn btn-sm btn-secondary" onclick="lpAbrirNota(\'' + encodeURIComponent(g).replace(/'/g, '%27') + '\')">📄 PDF</button>') + '</div></div>';
+    const gCod = encodeURIComponent(g).replace(/'/g, '%27');
+    const renombrar = isReadonlyPrecios ? '' :
+      '<div id="lp-ren-' + gCod.replace(/%/g, '_') + '" style="display:none;margin-top:10px;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<input type="text" class="lp-ren-input" value="' + lpEsc(g) + '" style="width:260px;padding:5px 8px"> ' +
+        '<button class="btn btn-sm btn-primary" style="width:auto;margin-top:0" onclick="lpRenombrarGrupo(\'' + gCod + '\')">Guardar nombre</button> ' +
+        '<button class="btn btn-sm btn-secondary" onclick="lpToggleRenombrar(\'' + gCod + '\')">Cancelar</button>' +
+        '<div class="hint" style="width:100%">Cambia el nombre en todos los clientes del grupo y conserva los nombres de productos de la nota. Acordate de renombrar también la lista en Thunderbird.</div></div>';
+    return '<div class="item-card"><div style="flex:1"><div class="item-name">' + lpEsc(g) + ' ' +
+      (incons ? '<span class="badge badge-danger">revisar</span>' : '<span class="badge badge-ok">ok</span>') + '</div>' + cuerpo + renombrar + '</div>' +
+      '<div class="item-actions">' +
+        (isReadonlyPrecios ? '' : '<button class="btn btn-sm btn-secondary" onclick="lpToggleRenombrar(\'' + gCod + '\')">✏ Renombrar</button> ') +
+        (incons ? '' : '<button class="btn btn-sm btn-secondary" onclick="lpAbrirNota(\'' + gCod + '\')">📄 PDF</button>') + '</div></div>';
   }).join('') : '<div class="empty-state"><div class="icon">📨</div><p>Todavía no hay clientes con sublista asignada.<br>Asignalos desde la pestaña "🏢 Clientes".</p></div>';
+}
+
+// Explica qué no coincide en un grupo inconsistente, comparando cada cliente
+// contra lo que recibe la mayoría (Rev:0102).
+function lpDiferenciasGrupo(ids){
+  const cuenta = {};
+  ids.forEach(id => { const f = lpFirmaCliente(id); cuenta[f] = (cuenta[f] || 0) + 1; });
+  const firmaRef = Object.keys(cuenta).sort((a,b) => cuenta[b] - cuenta[a])[0];
+  const refId = ids.find(id => lpFirmaCliente(id) === firmaRef);
+  const subDe = id => { const cs = lpCliSubAbierta(id); const s = cs ? lpSub(cs.sublista_id) : null; return s ? s.codigo : '—'; };
+  const prodsDe = id => new Set(lpHabAbiertas(id).map(h => h.precio_producto_id));
+  const refSub = subDe(refId), refProds = prodsDe(refId);
+  const quien = ids.length > 2 ? 'el resto del grupo' : lpCliente(refId).nombre;
+  const out = [];
+  ids.filter(id => lpFirmaCliente(id) !== firmaRef).forEach(id => {
+    const nom = lpCliente(id).nombre;
+    if(subDe(id) !== refSub) out.push(nom + ' tiene sublista ' + subDe(id) + ' y ' + quien + ' tiene ' + refSub + ' (mismos productos pueden tener precios distintos).');
+    const prods = prodsDe(id);
+    const deMas = [...prods].filter(p => !refProds.has(p)).map(p => lpNombreProd(lpProd(p)));
+    const falta = [...refProds].filter(p => !prods.has(p)).map(p => lpNombreProd(lpProd(p)));
+    if(deMas.length) out.push(nom + ' tiene de más: ' + deMas.join(', ') + '.');
+    if(falta.length) out.push(nom + ' no tiene: ' + falta.join(', ') + '.');
+  });
+  return out;
+}
+
+function lpToggleRenombrar(gCod){
+  const el = document.getElementById('lp-ren-' + gCod.replace(/%/g, '_'));
+  if(el) el.style.display = el.style.display === 'none' ? 'flex' : 'none';
+}
+
+async function lpRenombrarGrupo(gCod){
+  if(isReadonlyPrecios) return;
+  const viejo = decodeURIComponent(gCod);
+  const cont = document.getElementById('lp-ren-' + gCod.replace(/%/g, '_'));
+  const nuevo = cont ? cont.querySelector('.lp-ren-input').value.trim() : '';
+  if(!nuevo){ lpToast('Escribí el nombre nuevo', 'error'); return; }
+  if(nuevo === viejo){ lpToggleRenombrar(gCod); return; }
+  if(lpGrupos()[nuevo]){ lpToast('Ya existe un grupo "' + nuevo + '" — elegí otro nombre', 'error'); return; }
+  const filas = LP_CLI_SUB.filter(r => !r.hasta && r.grupo_envio === viejo);
+  const ok = await confirmModal('Renombrar el grupo "' + viejo + '" a "' + nuevo + '" en ' + filas.length + ' cliente(s).\n\nLos nombres de productos de la nota se conservan. Acordate de renombrar también la lista en Thunderbird.', 'Renombrar grupo');
+  if(!ok) return;
+  if(!bloquear('lp-renombrar')) return;
+  try{
+    for(const r of filas) await sbUpdate('precios_cliente_sublista', 'id=eq.' + r.id, { grupo_envio: nuevo });
+    // Nombres de productos de la nota: pasan al nombre nuevo del grupo
+    for(const n of LP_NOMBRES.filter(x => x.grupo_envio === viejo)){
+      const choca = LP_NOMBRES.find(x => x.grupo_envio === nuevo && x.precio_producto_id === n.precio_producto_id);
+      if(choca) await sbUpdate('precios_nombre_nota', 'id=eq.' + choca.id, { nombre: n.nombre, actualizado_en: new Date().toISOString(), actualizado_por: lpUsuario() });
+      else await sbUpdate('precios_nombre_nota', 'id=eq.' + n.id, { grupo_envio: nuevo, actualizado_en: new Date().toISOString(), actualizado_por: lpUsuario() });
+    }
+    lpToast('Grupo renombrado');
+    await lpCargarTodo();
+  }catch(e){
+    console.error(e);
+    lpToast('No se pudo renombrar — revisá la conexión', 'error');
+    await lpCargarTodo();
+  }finally{ desbloquear('lp-renombrar'); }
+}
+
+// Listado para administración (Rev:0103): todos los grupos con sus clientes,
+// sublista y productos (nombre del sistema + código de facturación + precio vigente).
+function lpPdfListadoGrupos(){
+  const grupos = lpGrupos();
+  const nombres = Object.keys(grupos).filter(g => g !== '').sort((a,b) => a.localeCompare(b));
+  if(!nombres.length && !(grupos[''] || []).length){ lpToast('No hay grupos para listar', 'error'); return; }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const mx = 14, ancho = 182;
+  let y = 16;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(14);
+  doc.text('BBF — Listas de precios por grupo de envío', mx, y);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+  doc.text('Precios vigentes al ' + lpFf(lpHoy()) + ' · ' + nombres.length + ' grupos', mx, y + 6);
+  y += 14;
+  const espacio = (mm) => { if(y + mm > 282){ doc.addPage(); y = 16; } };
+  nombres.forEach(g => {
+    const ids = grupos[g];
+    const incons = lpGrupoInconsistente(ids);
+    const cs = lpCliSubAbierta(ids[0]);
+    const sub = cs ? lpSub(cs.sublista_id) : null;
+    const clientes = ids.map(id => lpCliente(id).nombre).sort().join(', ');
+    const lineasCli = doc.splitTextToSize('Clientes: ' + clientes, ancho);
+    espacio(14 + lineasCli.length * 4.5);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+    doc.text(g + (incons ? '  (REVISAR)' : ''), mx, y);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    if(!incons) doc.text('Sublista ' + (sub ? sub.codigo + ' — ' + sub.nombre : '—'), mx + ancho, y, { align: 'right' });
+    y += 5;
+    doc.text(lineasCli, mx, y);
+    y += lineasCli.length * 4.5;
+    if(incons){
+      doc.setTextColor(200, 30, 30);
+      lpDiferenciasGrupo(ids).forEach(t => { const l = doc.splitTextToSize('• ' + t, ancho); espacio(l.length * 4.5); doc.text(l, mx, y); y += l.length * 4.5; });
+      doc.setTextColor(0, 0, 0);
+      y += 4;
+      return;
+    }
+    const items = lpItemsGrupo(ids[0]);
+    doc.autoTable({
+      startY: y + 1,
+      margin: { left: mx, right: mx },
+      head: [['Cód. fact.', 'Producto', 'Precio']],
+      body: items.map(it => [it.prod.codigo_facturacion || '—', it.nombre, lpMoneda(it.precio)]),
+      theme: 'grid',
+      headStyles: { fillColor: [29,158,117], textColor: 255, fontSize: 8.5 },
+      styles: { fontSize: 8.5, cellPadding: 1.6 },
+      columnStyles: { 0: { cellWidth: 22 }, 2: { halign: 'right', cellWidth: 30 } }
+    });
+    y = doc.lastAutoTable.finalY + 8;
+  });
+  const sinGrupo = (grupos[''] || []).map(id => lpCliente(id).nombre).sort();
+  if(sinGrupo.length){
+    const l = doc.splitTextToSize(sinGrupo.join(', '), ancho);
+    espacio(10 + l.length * 4.5);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+    doc.text('Clientes con sublista pero sin grupo de envío', mx, y); y += 5;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    doc.text(l, mx, y);
+  }
+  const total = doc.getNumberOfPages();
+  for(let i = 1; i <= total; i++){ doc.setPage(i); doc.setFontSize(8); doc.text('Página ' + i + ' de ' + total, mx + ancho, 292, { align: 'right' }); }
+  doc.save('Listado grupos de envio ' + lpHoy() + '.pdf');
+  lpToast('Listado generado');
+}
+
+// Período bimestral para el nombre del archivo: Dic-Ene, Feb-Mar, Abr-May, Jun-Jul, Ago-Sep, Oct-Nov.
+function lpPeriodoBimestre(iso){
+  const ab = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+  let [y, m] = iso.split('-').map(Number);
+  let ini = (m % 2 === 0) ? m : m - 1;
+  if(ini === 0){ ini = 12; y -= 1; }
+  let fin = ini + 1, yFin = y;
+  if(fin === 13){ fin = 1; yFin = y + 1; }
+  return ab[ini-1] + String(y).slice(2) + '-' + ab[fin-1] + String(yFin).slice(2);
 }
 
 // Productos y precios que recibe un cliente (vigentes hoy), en orden de la maestra.
@@ -13079,7 +13230,7 @@ function lpRenderAlertas(){
   const malos = Object.keys(grupos).filter(g => g !== '' && lpGrupoInconsistente(grupos[g]));
   const sinGrupo = (grupos[''] || []).length;
   let html = '';
-  if(malos.length) html += '<div class="alert-item danger"><div class="alert-dot"></div>Grupos de envío con clientes que no reciben lo mismo: ' + lpEsc(malos.join(', ')) + ' — revisalos en "📨 Grupos de envío" (y la lista de Thunderbird).</div>';
+  if(malos.length) html += '<div class="alert-item danger"><div class="alert-dot"></div>Grupos de envío con clientes que no reciben lo mismo: ' + lpEsc(malos.join(', ')) + ' — en "📨 Grupos de envío" está el detalle de qué no coincide.</div>';
   if(sinGrupo) html += '<div class="alert-item warn"><div class="alert-dot"></div>' + sinGrupo + ' cliente(s) con sublista pero sin grupo de envío.</div>';
   el.innerHTML = html;
 }
@@ -13113,6 +13264,7 @@ function lpAbrirNota(grupoCod){
   if(!items.length){ lpToast('El grupo no tiene productos con precio', 'error'); return; }
   lpNotaGrupo = g;
   document.getElementById('lp-nota-titulo').textContent = 'Nota de precios — ' + g;
+  document.getElementById('lp-nota-periodo').value = lpPeriodoBimestre(lpHoy());
   document.getElementById('lp-nota-intro').value = lpConfigValor('nota_intro');
   document.getElementById('lp-nota-cierre').value = lpConfigValor('nota_cierre');
   document.getElementById('lp-nota-items').innerHTML =
@@ -13162,7 +13314,8 @@ async function lpGenerarNota(){
       }
     }
     // 2) Armar el PDF
-    lpPdfNota(g, intro, items.map(it => ({ nombre: nombres[it.prod.id], precio: it.precio })), cierre);
+    const periodo = (document.getElementById('lp-nota-periodo').value || '').trim() || lpPeriodoBimestre(lpHoy());
+    lpPdfNota(g, intro, items.map(it => ({ nombre: nombres[it.prod.id], precio: it.precio })), cierre, periodo);
     lpToast('PDF generado');
     lpCerrarNota();
     if(!isReadonlyPrecios){
@@ -13178,7 +13331,7 @@ async function lpGenerarNota(){
 }
 
 // PDF A4 con el mismo formato que la nota de Word.
-function lpPdfNota(grupo, intro, lineas, cierre){
+function lpPdfNota(grupo, intro, lineas, cierre, periodo){
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const mx = 20, ancho = 170, lh = 5.6, pieMax = 280;
@@ -13212,7 +13365,9 @@ function lpPdfNota(grupo, intro, lineas, cierre){
   y += lh * 2;
   if(y + 19 > 290){ doc.addPage(); y = 20; }
   doc.addImage(LP_IMG_FIRMA, 'PNG', mx, y, 45, 45 * 84 / 200);
-  const archivo = grupo.replace(/[^A-Za-z0-9áéíóúñÁÉÍÓÚÑ _-]+/g, '').trim() + ' ' + lpHoy() + '.pdf';
+  // Ej.: "Precios bimestre Dic26-Ene27 -BN" (identificación del grupo sin el "Precios " inicial)
+  const ident = grupo.replace(/^\s*precios\s+/i, '').replace(/[^A-Za-z0-9áéíóúñÁÉÍÓÚÑ _-]+/g, '').trim();
+  const archivo = 'Precios bimestre ' + (periodo || lpPeriodoBimestre(lpHoy())).replace(/[^A-Za-z0-9 _-]+/g, '') + ' -' + ident + '.pdf';
   doc.save(archivo);
 }
 
